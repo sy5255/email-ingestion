@@ -190,6 +190,14 @@ WHERE id=…;
 - [ ] P8-8c 개발·운영 스케줄러에 `python tools/pipeline_status.py`를 1시간마다 걸고 로그 확인 — **사용자**
 - [x] P8-11 파싱 API 401(2026-11-12~14 새 메일 파싱 실패): 401·403이면 회차를 멈추고 시도 횟수를 쓰지 않음, `parse_store_reset.py --stage PARSE`, 키는 `.env`의 `DOC_PARSER_API_AUTH` — doc-parser 2c03a20, 복구 완료(2026-11-16)
 
+### Phase 9. 부서 확장 대량 적재 (report-search 계획 F0)
+> 대량 적재는 두 경우: 새 부서 첫 적재, IFA 옛 메일(2020~22) 추가. 흐름: `.mysingle` → `convert_mysingle.py` → `ingest_folder.py --dry-run` → 적재 → STORE.
+> 폴더: `/config/work/sharedworkspace/bulk_import/{부서}/{배치}/`(`mysingle/`, `eml/`, `convert_log.jsonl`). 결정(2026-12-14): 새 부서 version_tag ver3, 인덱스는 full만.
+> 테스트 기준(2026-12-14, 시작 전): email-ingestion 62 통과(MariaDB), doc-parser 63, rag-preparer 51, request-pipeline 54, report-search 2197 통과·1 건너뜀.
+- [ ] P9-1 `convert_mysingle.py`: `.mysingle`(바이트가 eml과 같음)을 배치 폴더 `eml/`로 복사, 이름 `<이름>__<sha256 12자>.eml`, 같은 바이트는 한 번, 메일 아닌 파일은 건너뛰고 기록, `--dry-run`
+- [ ] P9-2 `ingest_folder.py --dry-run`: DB에 쓰지 않고 분류만(부서·종류·IGNORE·CONFLICT, 이미 있음), `--rules-file`, `--expect-site`, `--input_dir` 필수
+- [ ] P9-3 폴더·POP3 중복 방지: Message-ID(없으면 raw_hash)로 이미 있는 메일 찾기, `message_id` 앞부분 인덱스(ensure_schema 자동, 사용자 허락 2026-12-14)
+
 ## 5. 진행 기록
 | 날짜 | 항목 | 저장소 | 비고 |
 |---|---|---|---|
