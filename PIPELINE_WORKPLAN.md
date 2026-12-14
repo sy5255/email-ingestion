@@ -195,8 +195,10 @@ WHERE id=…;
 > 폴더: `/config/work/sharedworkspace/bulk_import/{부서}/{배치}/`(`mysingle/`, `eml/`, `convert_log.jsonl`). 결정(2026-12-14): 새 부서 version_tag ver3, 인덱스는 full만.
 > 테스트 기준(2026-12-14, 시작 전): email-ingestion 62 통과(MariaDB), doc-parser 63, rag-preparer 51, request-pipeline 54, report-search 2197 통과·1 건너뜀.
 - [x] P9-1 `convert_mysingle.py`: `.mysingle`(바이트가 eml과 같음)을 배치 폴더 `eml/`로 복사, 이름 `<이름>__<sha256 12자>.eml`, 같은 바이트는 한 번, 메일 아닌 파일은 건너뛰고 기록, `--dry-run` — ec02309, 테스트 6건
-- [ ] P9-2 `ingest_folder.py --dry-run`: DB에 쓰지 않고 분류만(부서·종류·IGNORE·CONFLICT, 이미 있음), `--rules-file`, `--expect-site`, `--input_dir` 필수
-- [ ] P9-3 폴더·POP3 중복 방지: Message-ID(없으면 raw_hash)로 이미 있는 메일 찾기, `message_id` 앞부분 인덱스(ensure_schema 자동, 사용자 허락 2026-12-14)
+- [x] P9-2 `ingest_folder.py --dry-run`: DB에 쓰지 않고 분류만(부서·종류·IGNORE·CONFLICT, 이미 있음), `--rules-file`, `--expect-site`, `--input_dir` 필수 — 9878475, 테스트 6건(`test_ingest_folder_dry_run.py`)
+- [x] P9-3 폴더·POP3 중복 방지: Message-ID(없으면 raw_hash)로 이미 있는 메일 찾기, `message_id` 앞부분 인덱스(ensure_schema 자동, 사용자 허락 2026-12-14) — 9878475, 테스트 8건(`test_folder_pop3_dedup.py`)
+  - 폴더 적재: 저장됐거나 저장될 FILE_ARCHIVE 행(ROUTED·RETRY·PROCESSING·COMPLETED)이 있으면 새 행 없음. 그 행이 IGNORE·CONFLICT인데 지금 규칙으로 FILE_ARCHIVE면 그 행을 다시 분류하고 폴더 사본으로 저장. SOURCE_MISSING·FAILED면 폴더 사본을 새로 적재
+  - POP3: 폴더에서 들어온 같은 레포트가 있으면 행은 남기되 `status='DUPLICATE_MAIL'`(처리 안 함). POP3끼리 겹침(회수 후 재발송)은 지금처럼. request-pipeline의 `DUPLICATE`·`duplicate_of`와 섞지 않음
 
 ## 5. 진행 기록
 | 날짜 | 항목 | 저장소 | 비고 |
