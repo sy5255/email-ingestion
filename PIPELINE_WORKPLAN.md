@@ -199,10 +199,19 @@ WHERE id=…;
 - [x] P9-3 폴더·POP3 중복 방지: Message-ID(없으면 raw_hash)로 이미 있는 메일 찾기, `message_id` 앞부분 인덱스(ensure_schema 자동, 사용자 허락 2026-12-14) — 9878475, 테스트 8건(`test_folder_pop3_dedup.py`)
   - 폴더 적재: 저장됐거나 저장될 FILE_ARCHIVE 행(ROUTED·RETRY·PROCESSING·COMPLETED)이 있으면 새 행 없음. 그 행이 IGNORE·CONFLICT인데 지금 규칙으로 FILE_ARCHIVE면 그 행을 다시 분류하고 폴더 사본으로 저장. SOURCE_MISSING·FAILED면 폴더 사본을 새로 적재
   - POP3: 폴더에서 들어온 같은 레포트가 있으면 행은 남기되 `status='DUPLICATE_MAIL'`(처리 안 함). POP3끼리 겹침(회수 후 재발송)은 지금처럼. request-pipeline의 `DUPLICATE`·`duplicate_of`와 섞지 않음
+- [x] P9-4 rag-preparer DB 접속값 환경변수(.env)에서만: 코드의 주소·DB·계정·비밀번호 기본값 삭제, 모든 모듈이 `DBConfig.from_env()` 사용 — rag-preparer aad9554, 테스트 `test_db_env_only.py`
+  - 운영 `.env`에 `MYSQL_HOST`·`MYSQL_DATABASE`·`MYSQL_USER`·`MYSQL_PASSWORD` 네 값이 모두 있어야 함(없으면 빠진 이름을 적은 오류)
+- [x] P9-5 새 부서 인덱스: `s3fa_report`→`rp-s3fa`, `s1fa_report`→`rp-s1fa`, `pkg_report`→`rp-pkg`, `RAG_INDEX_BASE_MAP`으로 추가 가능 — rag-preparer 221ce76, 테스트 `test_index_base_map.py`
+  - 등록할 인덱스(사용자): `rp-s3fa-ver3-full`, `rp-s1fa-ver3-full`, `rp-pkg-ver3-full`. 등록 뒤 `RAG_UPLOAD_INDEXES`에 추가
+- [x] P9-6 업로드 본문에서 `_debug` 제외(jsonl에는 남김) — rag-preparer 4733852, 테스트 `test_upload_payload_debug.py`
+- [x] P9-7 LLM 실패는 lite로 대체하지 않고 실패 → FAILED 뒤 `RAG_LLM_REVIVE_HOURS`(기본 6) 지나면 다시 시도. 이미 대체된 결과는 `reprocess_llm_degraded.py`(미리보기 기본, `--apply`) — rag-preparer 835ea17, 테스트 `test_llm_failure_retry.py`
+- [x] P9-8 대량 적재(`source_type=FOLDER`) 메일은 `LLM_TICKET_BULK` 키 + `RAG_BULK_LLM_PER_MIN`(기본 100)회/분 — rag-preparer ee67e9c, 테스트 `test_bulk_llm_profile.py`
+  - rag-preparer 테스트 51 → 80 통과(2026-12-14)
 
 ## 5. 진행 기록
 | 날짜 | 항목 | 저장소 | 비고 |
 |---|---|---|---|
+| 2026-12-14 | P9-1~P9-8 | email-ingestion, rag-preparer | 부서 확장 대량 적재 준비: .mysingle 변환, 폴더 적재 미리보기, Message-ID 중복 방지, 새 부서 인덱스, LLM 실패 재시도, 대량 적재 키·속도 제한 |
 | 2026-11-17 | P8-10 | rag-preparer, doc-parser, report-search | 로컬 전처리 결과 정리, 원래 파일 시각 기록, poc_export S3 읽기 |
 | 2026-11-16 | P8-8·P8-11 | 전체, report-search | 진행 현황 뷰 s3_step, 점검 명령 pipeline_status.py, 파싱 API 401 대응 |
 | 2026-11-12 | P8-9 | doc-parser | 로컬 파싱 결과 정리(PARSE_LOCAL_RETENTION), 테스트 56건 통과 |
