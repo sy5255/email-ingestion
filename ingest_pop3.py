@@ -239,6 +239,7 @@ def _new_counters() -> Dict[str, int]:
         "ignored": 0,
         "conflict": 0,
         "existing": 0,
+        "duplicate_mail": 0,
         "file_completed": 0,
         "file_source_missing": 0,
         "file_source_missing_deferred": 0,
@@ -276,14 +277,30 @@ def _collect_new_mail(
             raw_mail = _retrieve_raw_mail(server, message_no)
             parsed = parse_mail_for_routing(raw_mail)
             decision = classify_mail(parsed, rules)
+            # A report already loaded from an old-mail folder (ingest_folder.py) gets a row so
+            # it is not fetched again, but is not archived a second time (plan F0-3).
+            same = (
+                repository.find_same_mail(message_id=parsed.message_id, raw_hash=parsed.raw_hash)
+                if decision.route_type == "FILE_ARCHIVE" else None
+            )
+            # Only a copy that came from a folder load. Two POP3 copies (a recalled and resent
+            # mail) keep today's handling: the first may never have been saved.
+            if same is not None and (same.get("route_type") != "FILE_ARCHIVE"
+                                     or same.get("source_type") != "FOLDER"):
+                same = None
             request_id = repository.insert_routed_mail(
                 uidl=uidl,
                 mailbox_key=MAILBOX_KEY,
                 source_type="POP3",
                 parsed=parsed,
                 decision=decision,
+                same_as=same,
             )
             counters["new"] += 1
+            if same is not None:
+                counters["duplicate_mail"] += 1
+                print(f"[DUPLICATE_MAIL] id={request_id} uidl={uidl} same_as={same['id']} by={same['_same_by']}")
+                continue
 
             print(
                 f"[ROUTED] id={request_id} uidl={uidl} "

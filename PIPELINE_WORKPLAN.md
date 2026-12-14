@@ -194,7 +194,7 @@ WHERE id=…;
 > 대량 적재는 두 경우: 새 부서 첫 적재, IFA 옛 메일(2020~22) 추가. 흐름: `.mysingle` → `convert_mysingle.py` → `ingest_folder.py --dry-run` → 적재 → STORE.
 > 폴더: `/config/work/sharedworkspace/bulk_import/{부서}/{배치}/`(`mysingle/`, `eml/`, `convert_log.jsonl`). 결정(2026-12-14): 새 부서 version_tag ver3, 인덱스는 full만.
 > 테스트 기준(2026-12-14, 시작 전): email-ingestion 62 통과(MariaDB), doc-parser 63, rag-preparer 51, request-pipeline 54, report-search 2197 통과·1 건너뜀.
-- [ ] P9-1 `convert_mysingle.py`: `.mysingle`(바이트가 eml과 같음)을 배치 폴더 `eml/`로 복사, 이름 `<이름>__<sha256 12자>.eml`, 같은 바이트는 한 번, 메일 아닌 파일은 건너뛰고 기록, `--dry-run`
+- [x] P9-1 `convert_mysingle.py`: `.mysingle`(바이트가 eml과 같음)을 배치 폴더 `eml/`로 복사, 이름 `<이름>__<sha256 12자>.eml`, 같은 바이트는 한 번, 메일 아닌 파일은 건너뛰고 기록, `--dry-run` — ec02309, 테스트 6건
 - [ ] P9-2 `ingest_folder.py --dry-run`: DB에 쓰지 않고 분류만(부서·종류·IGNORE·CONFLICT, 이미 있음), `--rules-file`, `--expect-site`, `--input_dir` 필수
 - [ ] P9-3 폴더·POP3 중복 방지: Message-ID(없으면 raw_hash)로 이미 있는 메일 찾기, `message_id` 앞부분 인덱스(ensure_schema 자동, 사용자 허락 2026-12-14)
 

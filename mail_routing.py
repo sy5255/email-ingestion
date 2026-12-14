@@ -288,6 +288,9 @@ def ensure_schema(config: DBConfig) -> None:
         "idx_ae_llm_agent_mail_route_status": "(`route_type`, `status`)",
         "idx_ae_llm_agent_mail_rule": "(`route_rule_id`)",
         "idx_ae_llm_agent_mail_raw_hash": "(`raw_hash`)",
+        # Finding the same mail when it comes in twice (a folder load and POP3, plan F0-3).
+        # A prefix: message_id is VARCHAR(1000), longer than an index key may be.
+        "idx_ae_llm_agent_mail_message_id": "(`message_id`(191))",
     }
 
     conn = connect(config)
@@ -755,9 +758,75 @@ def classify_mail(mail: ParsedRouteMail, rules: List[Dict[str, Any]]) -> RouteDe
     )
 
 
+# A mail already in the table under another uidl (the same mail loaded from a folder and
+# received over POP3). Its row stays so POP3 does not fetch it again, and nothing processes it.
+# Not request-pipeline's 'DUPLICATE' (a repeated analysis request) nor its duplicate_of column.
+DUPLICATE_MAIL_STATUS = "DUPLICATE_MAIL"
+# Rows a later rule may still claim: classified before the rule that now matches existed.
+RECLASSIFIABLE_ROUTES = ("IGNORE", "CONFLICT")
+
+
 class MailRepository:
     def __init__(self, config: DBConfig):
         self.config = config
+
+    def find_same_mail(self, *, message_id: str, raw_hash: str) -> Optional[Dict[str, Any]]:
+        """The first row holding the same mail: same Message-ID, else the same raw bytes.
+        Rows already marked as a duplicate are not candidates."""
+        message_id = (message_id or "").strip()
+        checks = []
+        if message_id:
+            checks.append(("message_id=%s", message_id))
+        if raw_hash:
+            checks.append(("raw_hash=%s", raw_hash))
+        conn = connect(self.config)
+        cur = conn.cursor(dictionary=True)
+        try:
+            for condition, value in checks:
+                cur.execute(
+                    f"SELECT * FROM `{MAIL_TABLE}` WHERE {condition} AND status<>%s "
+                    "ORDER BY id ASC LIMIT 1",
+                    (value, DUPLICATE_MAIL_STATUS),
+                )
+                row = cur.fetchone()
+                if row is not None:
+                    row["_same_by"] = "message_id" if condition.startswith("message_id") else "raw_hash"
+                    return row
+            return None
+        finally:
+            cur.close()
+            conn.close()
+
+    def reclassify(self, request_id: int, decision: "RouteDecision") -> bool:
+        """Route an IGNORE/CONFLICT row again with today's rules. Only that kind of row."""
+        status = {"FILE_ARCHIVE": "ROUTED", "API_ANALYSIS": "ROUTED",
+                  "IGNORE": "IGNORED", "CONFLICT": "CONFLICT"}.get(decision.route_type, "CONFLICT")
+        conn = connect(self.config)
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                f"""
+                UPDATE `{MAIL_TABLE}`
+                SET route_type=%s, route_case=%s, route_rule_id=%s, route_rule_key=%s,
+                    route_rule_version=%s, route_reason=%s, route_matches_json=%s,
+                    route_action_json=%s, classified_at=NOW(), status=%s, retry_count=0,
+                    last_error=NULL
+                WHERE id=%s AND route_type IN ('IGNORE','CONFLICT') AND status IN ('IGNORED','CONFLICT')
+                """,
+                (
+                    decision.route_type, decision.route_case, decision.rule_id, decision.rule_key,
+                    decision.rule_version, f"Reclassified: {decision.reason}",
+                    json.dumps(decision.matched_rules, ensure_ascii=False),
+                    json.dumps(decision.action_config, ensure_ascii=False),
+                    status, request_id,
+                ),
+            )
+            changed = cur.rowcount == 1
+            conn.commit()
+            return changed
+        finally:
+            cur.close()
+            conn.close()
 
     def get_by_uidl(self, uidl: str) -> Optional[Dict[str, Any]]:
         conn = connect(self.config)
@@ -780,6 +849,7 @@ class MailRepository:
         source_type: str,
         parsed: ParsedRouteMail,
         decision: RouteDecision,
+        same_as: Optional[Dict[str, Any]] = None,
     ) -> int:
         status = {
             "FILE_ARCHIVE": "ROUTED",
@@ -787,6 +857,11 @@ class MailRepository:
             "IGNORE": "IGNORED",
             "CONFLICT": "CONFLICT",
         }.get(decision.route_type, "CONFLICT")
+        reason = decision.reason
+        if same_as is not None:
+            status = DUPLICATE_MAIL_STATUS
+            reason = (f"Same mail as id={same_as['id']} (by {same_as.get('_same_by', 'message_id')}); "
+                      f"not processed again. {decision.reason}")
 
         request_title = parsed.subject
         strip_prefix = decision.action_config.get("strip_subject_prefix")
@@ -833,7 +908,7 @@ class MailRepository:
                     decision.rule_id,
                     decision.rule_key,
                     decision.rule_version,
-                    decision.reason,
+                    reason,
                     json.dumps(decision.matched_rules, ensure_ascii=False),
                     json.dumps(decision.action_config, ensure_ascii=False),
                     status,
