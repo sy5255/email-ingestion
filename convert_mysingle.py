@@ -10,12 +10,15 @@ converter copied the bytes and renamed the file. This one does the same, and als
 - names each file `<name>__<sha256[:12]>.eml`, so two files with the same name in different
   folders do not overwrite each other and a re-run finds what it already copied,
 - copies a file with the same bytes once,
-- skips a file that does not look like a mail, and says why in convert_log.jsonl.
+- skips a file that does not look like a mail, and says why in convert_log.jsonl,
+- reads the .mysingle files inside .zip files too (a zip inside a zip as well): the members
+  are read straight from the archive, so nothing else in the zip is unpacked onto the disk.
+  Korean file names stored by Windows zip tools (cp949, no UTF-8 flag) are decoded as such.
 
 Folder layout (outside the deployed code, so a redeploy does not remove it):
 
     /config/work/sharedworkspace/bulk_import/{SITE}/{BATCH}/
-        mysingle/            the exported files (or pass --src elsewhere)
+        mysingle/            the exported files or zips of them (or pass --src elsewhere)
         eml/                 written here
         convert_log.jsonl    one line per source file
 
@@ -26,15 +29,17 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import re
-import shutil
+import zipfile
+from dataclasses import dataclass
 from datetime import datetime
 from email import policy
 from email.parser import BytesHeaderParser
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Callable, Dict, Iterable, Iterator, List, Optional
 
 DEFAULT_ROOT = "/config/work/sharedworkspace/bulk_import"
 SITE_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]{0,31}$")
@@ -42,6 +47,7 @@ BATCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 # Headers every mail carries at least one of. A file with none of them is not a mail.
 MAIL_HEADERS = ("from", "subject", "date", "message-id", "received", "mime-version")
 HEADER_PEEK_BYTES = 64 * 1024
+MAX_ZIP_DEPTH = 3          # a zip in a zip in a zip; deeper ones are reported, not opened
 
 
 def safe_stem(name: str, max_len: int = 80) -> str:
@@ -60,13 +66,75 @@ def looks_like_mail(raw: bytes) -> bool:
     return any(h in keys for h in MAIL_HEADERS)
 
 
+@dataclass
+class Source:
+    label: str                      # what the log shows: a path, or "<zip>!<member>"
+    name: str                       # file name the .eml name is made from
+    read: Callable[[], bytes]
+
+
 def find_sources(src: Path, pattern: str) -> List[Path]:
     suffix = pattern.lower()
     return sorted(p for p in src.rglob("*") if p.is_file() and p.name.lower().endswith(suffix))
 
 
-def target_name(source: Path, sha256: str) -> str:
-    return f"{safe_stem(source.stem)}__{sha256[:12]}.eml"
+def find_zips(src: Path) -> List[Path]:
+    return sorted(p for p in src.rglob("*") if p.is_file() and p.name.lower().endswith(".zip"))
+
+
+def member_name(info: zipfile.ZipInfo) -> str:
+    """The member's name as its tool meant it: names without the UTF-8 flag are cp437 in
+    zipfile's eyes, but Korean Windows tools write cp949."""
+    name = info.filename
+    if not info.flag_bits & 0x800:
+        try:
+            name = name.encode("cp437").decode("cp949")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            pass
+    return name
+
+
+def zip_sources(zf: zipfile.ZipFile, label: str, pattern: str, problems: List[Dict[str, object]],
+                depth: int = 1) -> Iterator[Source]:
+    suffix = pattern.lower()
+    for info in sorted(zf.infolist(), key=lambda i: i.filename):
+        if info.is_dir():
+            continue
+        name = member_name(info)
+        where = f"{label}!{name}"
+        base = name.replace("\\", "/").rsplit("/", 1)[-1]
+        if base.lower().endswith(suffix):
+            yield Source(where, base, lambda zf=zf, info=info: zf.read(info))
+        elif base.lower().endswith(".zip"):
+            if depth >= MAX_ZIP_DEPTH:
+                problems.append({"source": where, "result": "failed", "error": "zip nested too deep"})
+                continue
+            try:
+                inner = zipfile.ZipFile(io.BytesIO(zf.read(info)))
+            except Exception as exc:
+                problems.append({"source": where, "result": "bad_zip", "error": str(exc)})
+                continue
+            yield from zip_sources(inner, where, pattern, problems, depth + 1)
+
+
+def all_sources(src: Path, pattern: str, problems: List[Dict[str, object]],
+                counters: Dict[str, int]) -> Iterator[Source]:
+    for path in find_sources(src, pattern):
+        yield Source(str(path), path.name, path.read_bytes)
+    for path in find_zips(src):
+        counters["zips"] += 1
+        try:
+            zf = zipfile.ZipFile(path)
+        except Exception as exc:
+            problems.append({"source": str(path), "result": "bad_zip", "error": str(exc)})
+            continue
+        with zf:
+            yield from zip_sources(zf, str(path), pattern, problems)
+
+
+def target_name(source, sha256: str) -> str:
+    stem = Path(source.name if isinstance(source, Source) else source).stem
+    return f"{safe_stem(stem)}__{sha256[:12]}.eml"
 
 
 def convert(src: Path, out_dir: Path, log_path: Path, *, pattern: str = ".mysingle",
@@ -75,16 +143,18 @@ def convert(src: Path, out_dir: Path, log_path: Path, *, pattern: str = ".mysing
         raise ValueError(f"source folder does not exist: {src}")
     if out_dir.resolve() == src.resolve():
         raise ValueError("output folder must differ from the source folder")
-    counters = {"found": 0, "copied": 0, "exists": 0, "duplicate": 0, "not_mail": 0, "failed": 0}
+    counters = {"zips": 0, "found": 0, "copied": 0, "exists": 0, "duplicate": 0, "not_mail": 0,
+                "bad_zip": 0, "failed": 0}
     seen: Dict[str, str] = {}
     records: List[Dict[str, object]] = []
+    problems: List[Dict[str, object]] = []
     if not dry_run:
         out_dir.mkdir(parents=True, exist_ok=True)
-    for source in find_sources(src, pattern):
+    for source in all_sources(src, pattern, problems, counters):
         counters["found"] += 1
-        rec: Dict[str, object] = {"source": str(source)}
+        rec: Dict[str, object] = {"source": source.label}
         try:
-            raw = source.read_bytes()
+            raw = source.read()
             sha = hashlib.sha256(raw).hexdigest()
             rec.update(sha256=sha, bytes=len(raw))
             if not looks_like_mail(raw):
@@ -100,11 +170,14 @@ def convert(src: Path, out_dir: Path, log_path: Path, *, pattern: str = ".mysing
                 else:
                     if not dry_run:
                         tmp = target.with_name(target.name + ".partial")
-                        shutil.copy2(source, tmp)
+                        tmp.write_bytes(raw)
                         os.replace(tmp, target)
                     rec["result"] = "copied"
         except Exception as exc:  # one bad file does not stop the batch
             rec.update(result="failed", error=str(exc))
+        counters[str(rec["result"])] += 1
+        records.append(rec)
+    for rec in problems:                      # a broken zip does not stop the batch either
         counters[str(rec["result"])] += 1
         records.append(rec)
     if not dry_run:
@@ -126,7 +199,8 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     parser.add_argument("--site", required=True, help="department: IFA, S3FA, S1FA, PKG …")
     parser.add_argument("--batch", required=True, help="batch name, e.g. 2026-12_initial")
     parser.add_argument("--root", default=os.getenv("BULK_IMPORT_ROOT", DEFAULT_ROOT))
-    parser.add_argument("--src", help="folder holding the .mysingle files (default: <batch>/mysingle)")
+    parser.add_argument("--src", help="folder holding the .mysingle files and/or .zip files of them "
+                                      "(default: <batch>/mysingle)")
     parser.add_argument("--pattern", default=".mysingle", help="file name ending to pick up")
     parser.add_argument("--dry-run", action="store_true", help="count only, write nothing")
     args = parser.parse_args(list(argv) if argv is not None else None)
@@ -142,7 +216,7 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     mode = "DRY-RUN (nothing written)" if args.dry_run else f"eml -> {paths['eml']}"
     print(f"[CONVERT] site={site} batch={args.batch} {mode}")
     print("[DONE] " + " ".join(f"{k}={v}" for k, v in counters.items()))
-    return 1 if counters["failed"] else 0
+    return 1 if counters["failed"] or counters["bad_zip"] else 0
 
 
 if __name__ == "__main__":
