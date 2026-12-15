@@ -206,6 +206,7 @@ WHERE id=…;
 - [x] P9-6 업로드 본문에서 `_debug` 제외(jsonl에는 남김) — rag-preparer 4733852, 테스트 `test_upload_payload_debug.py`
 - [x] P9-7 LLM 실패는 lite로 대체하지 않고 실패 → FAILED 뒤 `RAG_LLM_REVIVE_HOURS`(기본 6) 지나면 다시 시도. 이미 대체된 결과는 `reprocess_llm_degraded.py`(미리보기 기본, `--apply`) — rag-preparer 835ea17, 테스트 `test_llm_failure_retry.py`
 - [x] P9-8 대량 적재(`source_type=FOLDER`) 메일은 `LLM_TICKET_BULK` 키 + `RAG_BULK_LLM_PER_MIN`(기본 100)회/분 — rag-preparer ee67e9c, 테스트 `test_bulk_llm_profile.py`
+  - (2026-12-15 사용자) 웹 채팅과 rag-preparer는 이미 다른 LLM API라 대량 적재도 같은 키를 써도 됨 → `LLM_TICKET_BULK`를 비우면 `LLM_TICKET` 사용, 1분 제한은 그대로 — rag-preparer ba38189
   - rag-preparer 테스트 51 → 80 통과(2026-12-14)
 
 ## 5. 진행 기록
