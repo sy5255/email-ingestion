@@ -48,11 +48,19 @@ BATCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 MAIL_HEADERS = ("from", "subject", "date", "message-id", "received", "mime-version")
 HEADER_PEEK_BYTES = 64 * 1024
 MAX_ZIP_DEPTH = 3          # a zip in a zip in a zip; deeper ones are reported, not opened
+# Files locked by the company DRM start with a marker like "<## NASCA DRM FILE ...##>" instead of
+# mail headers. They cannot be read here: they must be released on a PC with the DRM agent first.
+DRM_MARKERS = (b"<## NASCA",)
 
 
 def safe_stem(name: str, max_len: int = 80) -> str:
     stem = re.sub(r"[\\/:*?\"<>|\x00-\x1f]+", "_", name).strip(" ._")
     return (stem or "mail")[:max_len]
+
+
+def is_drm_locked(raw: bytes) -> bool:
+    head = raw[:64].lstrip(b"\xef\xbb\xbf \t\r\n")
+    return any(head.startswith(m) for m in DRM_MARKERS)
 
 
 def looks_like_mail(raw: bytes) -> bool:
@@ -144,7 +152,7 @@ def convert(src: Path, out_dir: Path, log_path: Path, *, pattern: str = ".mysing
     if out_dir.resolve() == src.resolve():
         raise ValueError("output folder must differ from the source folder")
     counters = {"zips": 0, "found": 0, "copied": 0, "exists": 0, "duplicate": 0, "not_mail": 0,
-                "bad_zip": 0, "failed": 0}
+                "drm": 0, "bad_zip": 0, "failed": 0}
     seen: Dict[str, str] = {}
     records: List[Dict[str, object]] = []
     problems: List[Dict[str, object]] = []
@@ -157,7 +165,9 @@ def convert(src: Path, out_dir: Path, log_path: Path, *, pattern: str = ".mysing
             raw = source.read()
             sha = hashlib.sha256(raw).hexdigest()
             rec.update(sha256=sha, bytes=len(raw))
-            if not looks_like_mail(raw):
+            if is_drm_locked(raw):
+                rec["result"] = "drm"
+            elif not looks_like_mail(raw):
                 rec["result"] = "not_mail"
             elif sha in seen:
                 rec.update(result="duplicate", same_as=seen[sha])
@@ -216,7 +226,10 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     mode = "DRY-RUN (nothing written)" if args.dry_run else f"eml -> {paths['eml']}"
     print(f"[CONVERT] site={site} batch={args.batch} {mode}")
     print("[DONE] " + " ".join(f"{k}={v}" for k, v in counters.items()))
-    return 1 if counters["failed"] or counters["bad_zip"] else 0
+    if counters["drm"]:
+        print(f"[DRM] {counters['drm']} files are DRM-locked and were not converted. "
+              "Release the DRM first (on a PC with the DRM agent), then run this again.")
+    return 1 if counters["failed"] or counters["bad_zip"] or counters["drm"] else 0
 
 
 if __name__ == "__main__":
